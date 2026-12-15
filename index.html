@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WinGuard synchronisation simulator</title>
+<meta name="claude:search" content="An interactive simulator of the WinGuard wind-turbine blade cleaning system, which brushes blades while the rotor keeps turning. A three-blade rotor turns on a canvas while a spring-return arm engages in the gap between blades; sliders set rotor speed, engagement window, servo travel time and jitter, and buttons inject faults to watch the interlocks retract and lock out. Live readouts show prediction error, engagement success rate, dirt index and strikes. It looks like a dark control-room instrument panel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* Instrument panel: fixed header, rotor canvas + readout rail, controls beneath. */
+  :root{
+    --bg:#EEF1F4; --surface:#FFFFFF; --sunk:#F4F6F8; --ink:#14202B; --muted:#5A6B7B;
+    --line:#D5DCE3; --accent:#0B6E78; --accent-soft:#D6EDEF;
+    --ok:#15794B; --warn:#9A6208; --crit:#B3342A; --idle:#8696A5;
+    --display:'Archivo',system-ui,sans-serif; --body:'IBM Plex Sans',system-ui,sans-serif; --mono:'IBM Plex Mono',ui-monospace,monospace;
+    color-scheme:light;
+  }
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+    --bg:#0C151E; --surface:#141F2B; --sunk:#0F1925; --ink:#E6EDF3; --muted:#8CA1B3;
+    --line:#223243; --accent:#3FC3CE; --accent-soft:#12323A;
+    --ok:#3BC383; --warn:#E0A446; --crit:#F2655A; --idle:#6B7F91; color-scheme:dark;}}
+  :root[data-theme="dark"]{
+    --bg:#0C151E; --surface:#141F2B; --sunk:#0F1925; --ink:#E6EDF3; --muted:#8CA1B3;
+    --line:#223243; --accent:#3FC3CE; --accent-soft:#12323A;
+    --ok:#3BC383; --warn:#E0A446; --crit:#F2655A; --idle:#6B7F91; color-scheme:dark;}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.5}
+</style>
+</head>
+<body>
+
+<style>
+  .wrap{max-width:1320px;margin:0 auto;padding:18px 16px 56px}
+  header.top{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+  .ttl h1{font-family:var(--display);font-size:clamp(21px,3vw,29px);font-weight:700;margin:0;letter-spacing:-.015em;text-wrap:balance}
+  .ttl p{margin:5px 0 0;color:var(--muted);font-size:13.5px;max-width:62ch}
+  .topbtns{display:flex;gap:8px;flex-wrap:wrap}
+  button{font-family:var(--body);font-size:13.5px;font-weight:500;color:var(--ink);background:var(--surface);
+    border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  :root[data-theme="dark"] button.primary,
+  @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) button.primary{color:#07161A}}
+</style>
+
+<div class="wrap">
+<header class="top">
+  <div class="ttl">
+    <h1>WinGuard synchronisation simulator</h1>
+    <p>A software model of the cleaning cycle: the rotor turns, the arm engages in the gap between blades, and every interlock ends in retract and lockout. Numbers below are produced by this model, not measured on hardware.</p>
+  </div>
+  <div class="topbtns">
+    <button id="runBtn" class="primary">Pause</button>
+    <button id="resetBtn">Reset counters</button>
+    <button id="themeBtn">Theme</button>
+  </div>
+</header>
+
+<style>
+  .grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px;align-items:start}
+  @media (max-width:860px){.grid{grid-template-columns:1fr}}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .panel h2{font-family:var(--display);font-size:12px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;
+    color:var(--muted);margin:0;padding:11px 14px;border-bottom:1px solid var(--line);background:var(--sunk)}
+  .stagebar{display:flex;gap:0;border-bottom:1px solid var(--line)}
+  .stagebar button{border:0;border-radius:0;background:transparent;flex:1;padding:10px 8px;color:var(--muted);font-size:12.5px}
+  .stagebar button[aria-pressed="true"]{color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent);font-weight:600}
+  canvas{display:block;width:100%}
+  #rotor{aspect-ratio:1.42/1;background:var(--surface)}
+  #strip{height:104px;background:var(--sunk);border-top:1px solid var(--line)}
+</style>
+
+<div class="grid">
+  <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
+    <div class="panel">
+      <div class="stagebar" role="group" aria-label="Build stage">
+        <button id="st2" aria-pressed="true">Stage 2 &middot; arm stops short of the blade path</button>
+        <button id="st3" aria-pressed="false">Stage 3 &middot; brush makes contact</button>
+      </div>
+      <canvas id="rotor"></canvas>
+      <canvas id="strip"></canvas>
+    </div>
+
+    <style>
+      .ctl{padding:14px}
+      .ctl .row{display:grid;grid-template-columns:1fr auto;gap:4px 10px;align-items:baseline;margin-bottom:13px}
+      .ctl label{font-size:13px;color:var(--muted)}
+      .ctl output{font-family:var(--mono);font-size:13px;font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
+      input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--accent);margin:2px 0 0}
+      .cols{display:grid;grid-template-columns:1fr 1fr;gap:0 22px}
+      @media (max-width:560px){.cols{grid-template-columns:1fr}}
+      .chk{display:flex;align-items:center;gap:9px;font-size:13.5px;padding-top:2px}
+      .chk input{accent-color:var(--accent);width:16px;height:16px}
+      .note{font-size:12.5px;color:var(--muted);margin:2px 0 0;line-height:1.45}
+    </style>
+    <div class="panel">
+      <h2>Inputs</h2>
+      <div class="ctl">
+        <div class="cols">
+          <div class="row"><label for="rpm">Rotor speed</label><output id="rpmO"></output><input type="range" id="rpm" min="3" max="60" step="1" value="12"></div>
+          <div class="row"><label for="alpha">Engagement window &alpha;</label><output id="alphaO"></output><input type="range" id="alpha" min="3" max="30" step="1" value="10"></div>
+          <div class="row"><label for="teng">Servo travel &tau;<sub>eng</sub></label><output id="tengO"></output><input type="range" id="teng" min="50" max="600" step="10" value="200"></div>
+          <div class="row"><label for="jit">Servo repeatability 1&sigma;</label><output id="jitO"></output><input type="range" id="jit" min="0" max="150" step="5" value="10"></div>
+          <div class="row"><label for="serr">Speed estimate error 1&sigma;</label><output id="serrO"></output><input type="range" id="serr" min="0" max="10" step="0.5" value="1"></div>
+          <div class="row"><label for="wander">Motor speed drift</label><output id="wanderO"></output><input type="range" id="wander" min="0" max="12" step="0.5" value="3"></div>
+        </div>
+        <div class="chk"><input type="checkbox" id="gates" checked><label for="gates" style="color:var(--ink)">Safety gates enabled</label></div>
+        <p class="note">With the gates off, the controller commits to a cycle it cannot finish. Raise the rotor speed and watch what happens in Stage&nbsp;3.</p>
+      </div>
+    </div>
+  </div>
+
+  <style>
+    .rail{display:flex;flex-direction:column;gap:16px;min-width:0}
+    .statewrap{padding:14px}
+    .pill{display:inline-flex;align-items:center;gap:8px;font-family:var(--display);font-size:19px;font-weight:700;
+      letter-spacing:.02em;padding:7px 14px;border-radius:999px;background:var(--accent-soft);color:var(--accent)}
+    .pill .dot{width:9px;height:9px;border-radius:50%;background:currentColor}
+    .pill.crit{background:color-mix(in srgb,var(--crit) 15%,transparent);color:var(--crit)}
+    .pill.idle{background:color-mix(in srgb,var(--idle) 16%,transparent);color:var(--idle)}
+    .reason{font-size:13px;color:var(--crit);margin:10px 0 0;min-height:1.2em;font-weight:500}
+    .seq{display:flex;gap:4px;margin-top:12px;flex-wrap:wrap}
+    .seq span{font-family:var(--mono);font-size:10.5px;letter-spacing:.04em;padding:3px 7px;border-radius:5px;
+      background:var(--sunk);color:var(--muted);border:1px solid var(--line)}
+    .seq span.on{background:var(--accent);color:var(--surface);border-color:var(--accent);font-weight:600}
+    .mets{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line)}
+    .met{background:var(--surface);padding:12px 14px}
+    .met .k{font-size:11.5px;color:var(--muted);letter-spacing:.03em}
+    .met .v{font-family:var(--mono);font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:3px;letter-spacing:-.02em}
+    .met .v small{font-size:12px;font-weight:400;color:var(--muted);margin-left:3px}
+    .v.ok{color:var(--ok)} .v.warn{color:var(--warn)} .v.crit{color:var(--crit)}
+    .faults{padding:12px 14px;display:grid;grid-template-columns:1fr 1fr;gap:7px}
+    .faults button{font-size:12.5px;padding:8px 6px;text-align:center;border-color:var(--line)}
+    .faults button:hover{border-color:var(--crit);color:var(--crit)}
+    .faults .wide{grid-column:1/-1}
+    .blades{padding:12px 14px;display:flex;flex-direction:column;gap:9px}
+    .bl{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;font-size:12.5px;color:var(--muted)}
+    .bar{height:7px;border-radius:4px;background:var(--sunk);overflow:hidden;border:1px solid var(--line)}
+    .bar i{display:block;height:100%;background:var(--warn);transition:width .25s linear}
+    .bl b{font-family:var(--mono);font-size:12.5px;font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
+  </style>
+  <div class="rail">
+    <div class="panel">
+      <h2>Controller state</h2>
+      <div class="statewrap">
+        <span class="pill" id="pill"><span class="dot"></span><span id="pillTxt">INIT</span></span>
+        <div class="seq" id="seq"></div>
+        <p class="reason" id="reason"></p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Outputs</h2>
+      <div class="mets">
+        <div class="met"><div class="k">Engagements in window</div><div class="v" id="mSucc">&mdash;</div></div>
+        <div class="met"><div class="k">Prediction error, mean</div><div class="v" id="mPred">&mdash;</div></div>
+        <div class="met"><div class="k">Cycles attempted</div><div class="v" id="mAtt">0</div></div>
+        <div class="met"><div class="k">Refused by gates</div><div class="v" id="mGate">0</div></div>
+        <div class="met"><div class="k">Retraction after fault</div><div class="v" id="mRet">&mdash;</div></div>
+        <div class="met"><div class="k">Blade strikes</div><div class="v" id="mHit">0</div></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Dirt index</h2>
+      <div class="blades" id="blades"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Inject a fault</h2>
+      <div class="faults">
+        <button data-f="Encoder fault">Encoder fault</button>
+        <button data-f="Blade not confirmed">No ToF confirm</button>
+        <button data-f="Motor overcurrent">Overcurrent</button>
+        <button data-f="Heartbeat lost">Heartbeat lost</button>
+        <button data-f="Gust: rapid speed change">Gust</button>
+        <button data-f="Overspeed">Overspeed</button>
+        <button class="wide" data-f="Emergency stop">Emergency stop (hard-wired)</button>
+        <button class="wide" id="clearFault">Clear lockout</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  footer.fin{margin-top:22px;padding:14px 16px;border:1px solid var(--line);border-left:3px solid var(--warn);
+    border-radius:10px;background:var(--surface);font-size:13px;color:var(--muted);line-height:1.55}
+  footer.fin b{color:var(--ink);font-weight:600}
+</style>
+<footer class="fin">
+  <b>What this is.</b> A model of the control logic, with component error magnitudes taken from datasheets. It is not a physics engine and no hardware has been measured. Treat every number here as a prediction to be checked against the bench, not as a result.
+</footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var TAU = Math.PI*2, D2R = Math.PI/180, R2D = 180/Math.PI;
+  var ROTOR_R = 0.40;      // m, radial position of the cleaning station
+  var V_MAX   = 1.30;      // m/s, brushing speed limit
+  var TAU_RET = 0.20;      // s, spring return
+  var TAU_M   = 0.10;      // s, timing margin
+
+  var el = function(id){ return document.getElementById(id); };
+  var S = {
+    run:true, stage:2, theta:0, omega:0, omegaEst:0, wander:0,
+    state:'INIT', since:0, reason:'',
+    arm:0, armDir:0, travel:0.2, lockAt:0, retractMs:null, sawBlade:false, gateFlag:false,
+    pending:null, attempts:0, gateRefused:0, inWindow:0, strikes:0,
+    predErr:[], dirt:[0.86,0.72,0.93], contactBlade:-1,
+    marks:[], t:0
+  };
+  var P = { rpm:12, alpha:10, teng:200, jit:10, serr:1, wander:3, gates:true };
+
+  function gauss(){
+    var u=0,v=0; while(u===0)u=Math.random(); while(v===0)v=Math.random();
+    return Math.sqrt(-2*Math.log(u))*Math.cos(TAU*v);
+  }
+  function bladeAngle(k){ return (S.theta + k*TAU/3) % TAU; }
+  // Angle at which a blade enters the cleaning window.
+  function entryAngle(){ return (TAU - P.alpha*D2R) % TAU; }
+
+  function nextBlade(){
+    var target = entryAngle(), best = Infinity, bk = 0;
+    for(var k=0;k<3;k++){
+      var d = (target - bladeAngle(k) + TAU) % TAU;
+      if(d < best){ best = d; bk = k; }
+    }
+    return { k:bk, dist:best, t: best / Math.max(S.omegaEst, 1e-6) };
+  }
+  function inWindow(k){
+    var a = bladeAngle(k), h = P.alpha*D2R;
+    return a <= h || a >= TAU - h;
+  }
+
+  // --- gates: normal operating limits, checked before every cycle ---
+  function checkGates(){
+    var w = S.omega;
+    if(w*ROTOR_R > V_MAX) return 'tip speed above '+V_MAX.toFixed(2)+' m/s';
+    var free = (TAU/3 - 2*P.alpha*D2R) / Math.max(w,1e-6);
+    if(free < S.travel + TAU_RET + TAU_M) return 'gap too short for a full cycle';
+    return null;
+  }
+
+  function setState(s){ if(S.state!==s){ S.state=s; S.since=S.t; } }
+
+  function lockout(reason){
+    if(S.state==='LOCKOUT') return;
+    S.reason = reason; S.lockAt = S.t; S.retractMs = null;
+    setState('LOCKOUT'); S.armDir = -1; S.pending = null;
+  }
+
+  function step(dt){
+    S.t += dt;
+    // rotor: commanded speed with a slow drift, as a PWM'd DC motor behaves
+    S.wander += (-S.wander*0.8 + gauss()*1.4)*dt;
+    var base = P.rpm*TAU/60;
+    S.omega = base*(1 + (P.wander/100)*S.wander);
+    var prev = S.theta;
+    S.theta = (S.theta + S.omega*dt) % TAU;
+
+    // arm travel
+    if(S.armDir > 0) S.arm = Math.min(1, S.arm + dt/Math.max(S.travel,0.01));
+    else if(S.armDir < 0) S.arm = Math.max(0, S.arm - dt/TAU_RET);
+
+    // record a blade crossing the window edge
+    var ent = entryAngle();
+    for(var k=0;k<3;k++){
+      var a0 = (prev + k*TAU/3) % TAU, a1 = bladeAngle(k);
+      var crossed = (a0 < ent && a1 >= ent) || (a1 < a0 && (a0 < ent || a1 >= ent));
+      if(!crossed) continue;
+      if(S.pending && S.pending.k === k){
+        S.predErr.push((S.t - S.pending.at)*1000);
+        if(S.predErr.length > 60) S.predErr.shift();
+        S.pending = null;
+      }
+      if(S.arm > 0.985){
+        S.inWindow++;
+        S.contactBlade = k;
+        S.marks.push({t:S.t, kind:'hit'});
+      } else if(S.arm > 0.15){
+        if(S.stage === 3){ S.strikes++; S.marks.push({t:S.t, kind:'strike'}); lockout('Blade struck the arm in travel'); }
+        else S.marks.push({t:S.t, kind:'miss'});
+      } else {
+        S.marks.push({t:S.t, kind:'pass'});
+      }
+    }
+    while(S.marks.length && S.marks[0].t < S.t-10) S.marks.shift();
+
+    switch(S.state){
+      case 'INIT':   if(S.t > 0.6) setState('STANDBY'); break;
+      case 'STANDBY':
+        S.armDir = -1;
+        if(S.arm <= 0) setState('ARMED');
+        break;
+      case 'ARMED': {
+        S.armDir = -1;
+        var g = P.gates ? checkGates() : null;
+        if(g){
+          S.reason = 'Holding: ' + g;
+          if(!S.gateFlag){ S.gateRefused++; S.gateFlag = true; }
+          break;
+        }
+        S.gateFlag = false; S.reason = '';
+        var nb = nextBlade();
+        S.omegaEst = S.omega*(1 + (P.serr/100)*gauss());
+        if(nb.t <= S.travel + TAU_M){
+          S.travel = Math.max(0.02, P.teng/1000 + (P.jit/1000)*gauss());
+          S.pending = { k:nb.k, at:S.t + nb.t };
+          S.attempts++;
+          S.armDir = 1;
+          setState('ENGAGE');
+        }
+        break;
+      }
+      case 'ENGAGE':
+        S.armDir = 1;
+        if(S.arm >= 1){ S.sawBlade = false; setState('CLEAN'); }
+        else if(S.t - S.since > 2) setState('RETRACT');
+        break;
+      case 'CLEAN': {
+        // The arm reaches its station BEFORE the blade gets here, by design.
+        // Hold it there until the blade has passed right through the window.
+        var any = -1;
+        for(var j=0;j<3;j++) if(inWindow(j)) any = j;
+        if(any >= 0){
+          S.sawBlade = true;
+          if(S.stage === 3) S.dirt[any] = Math.max(0, S.dirt[any] - 0.5*dt);
+        }
+        if(S.sawBlade && any < 0) setState('RETRACT');
+        else if(!S.sawBlade && S.t - S.since > S.travel + TAU_M + 0.6) setState('RETRACT');
+        break;
+      }
+      case 'RETRACT':
+        S.armDir = -1;
+        if(S.arm <= 0) setState('ARMED');
+        break;
+      case 'LOCKOUT':
+        S.armDir = -1;
+        if(S.arm <= 0 && S.retractMs === null) S.retractMs = (S.t - S.lockAt)*1000;
+        break;
+    }
+  }
+
+  // ---------- drawing ----------
+  var rc = el('rotor'), rx = rc.getContext('2d');
+  var sc = el('strip'), sx = sc.getContext('2d');
+  function css(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function fit(c){
+    var d = Math.min(window.devicePixelRatio||1, 2), r = c.getBoundingClientRect();
+    c.width = Math.round(r.width*d); c.height = Math.round(r.height*d);
+    c.getContext('2d').setTransform(d,0,0,d,0,0);
+    return { w:r.width, h:r.height };
+  }
+  var dim = {rotor:{w:0,h:0}, strip:{w:0,h:0}};
+  function resize(){ dim.rotor = fit(rc); dim.strip = fit(sc); }
+  window.addEventListener('resize', resize);
+
+  function drawRotor(){
+    var w = dim.rotor.w, h = dim.rotor.h; if(!w) return;
+    var ink=css('--ink'), muted=css('--muted'), line=css('--line'), accent=css('--accent'),
+        warn=css('--warn'), crit=css('--crit'), surface=css('--surface'), ok=css('--ok');
+    rx.clearRect(0,0,w,h);
+    var cx = w*0.44, cy = h*0.52, R = Math.min(w*0.30, h*0.40);
+
+    // swept circle
+    rx.save(); rx.setLineDash([4,5]); rx.strokeStyle=line; rx.lineWidth=1.5;
+    rx.beginPath(); rx.arc(cx,cy,R,0,TAU); rx.stroke(); rx.restore();
+
+    // engagement window
+    var hw = P.alpha*D2R;
+    rx.beginPath(); rx.moveTo(cx,cy); rx.arc(cx,cy,R,-hw,hw); rx.closePath();
+    rx.fillStyle = css('--accent-soft'); rx.fill();
+    rx.strokeStyle = accent; rx.lineWidth = 1; rx.globalAlpha=.55;
+    rx.beginPath(); rx.moveTo(cx,cy); rx.lineTo(cx+R*Math.cos(hw), cy-R*Math.sin(hw));
+    rx.moveTo(cx,cy); rx.lineTo(cx+R*Math.cos(-hw), cy-R*Math.sin(-hw)); rx.stroke(); rx.globalAlpha=1;
+
+    // blades
+    for(var k=0;k<3;k++){
+      var a = bladeAngle(k), ca = Math.cos(a), sa = -Math.sin(a);
+      var px = -sa, py = ca;
+      var rootW = R*0.075, tipW = R*0.032;
+      rx.beginPath();
+      rx.moveTo(cx+px*rootW, cy+py*rootW);
+      rx.lineTo(cx+ca*R+px*tipW, cy+sa*R+py*tipW);
+      rx.lineTo(cx+ca*R-px*tipW, cy+sa*R-py*tipW);
+      rx.lineTo(cx-px*rootW, cy-py*rootW);
+      rx.closePath();
+      var d = S.dirt[k];
+      rx.fillStyle = (S.contactBlade===k && S.state==='CLEAN') ? accent : muted;
+      rx.globalAlpha = 0.30 + 0.55*d; rx.fill(); rx.globalAlpha = 1;
+      rx.strokeStyle = muted; rx.lineWidth = 1; rx.stroke();
+      rx.fillStyle = muted; rx.font = '500 11px '+css('--mono');
+      rx.textAlign='center'; rx.textBaseline='middle';
+      rx.fillText('B'+(k+1), cx+ca*(R+15), cy+sa*(R+15));
+    }
+    // hub
+    rx.beginPath(); rx.arc(cx,cy,R*0.075,0,TAU); rx.fillStyle=line; rx.fill();
+    rx.strokeStyle=muted; rx.lineWidth=1.2; rx.stroke();
+
+    // radial track and arm
+    var rest = R*1.30, home = (S.stage===3) ? R*0.985 : R*1.085;
+    var tip = rest + (home-rest)*S.arm;
+    rx.strokeStyle = line; rx.lineWidth = 2;
+    rx.beginPath(); rx.moveTo(cx+R*1.42, cy); rx.lineTo(cx+R*1.42, cy-R*0.0); rx.stroke();
+    // arm body
+    rx.strokeStyle = (S.state==='LOCKOUT') ? crit : (S.arm>0.985 ? accent : muted);
+    rx.lineWidth = 7; rx.lineCap='round';
+    rx.beginPath(); rx.moveTo(cx+R*1.46, cy); rx.lineTo(cx+tip+R*0.055, cy); rx.stroke();
+    // brush head
+    rx.save(); rx.translate(cx+tip, cy);
+    rx.fillStyle = (S.state==='LOCKOUT') ? crit : accent;
+    rx.beginPath(); rx.roundRect(-R*0.052, -R*0.105, R*0.104, R*0.21, 3); rx.fill();
+    rx.strokeStyle = rx.fillStyle; rx.lineWidth=1.4; rx.globalAlpha=.75;
+    for(var b=-3;b<=3;b++){ rx.beginPath(); rx.moveTo(-R*0.052, b*R*0.028); rx.lineTo(-R*0.085, b*R*0.028); rx.stroke(); }
+    rx.globalAlpha=1; rx.restore();
+
+    // mount label
+    rx.fillStyle = muted; rx.font = '400 11px '+css('--body'); rx.textAlign='right'; rx.textBaseline='bottom';
+    rx.fillText('magnetic breakaway mount', cx+R*1.50, cy - R*0.24);
+
+    // stage-2 clearance marker
+    if(S.stage===2){
+      rx.save(); rx.setLineDash([3,4]); rx.strokeStyle=ok; rx.lineWidth=1.3; rx.globalAlpha=.9;
+      rx.beginPath(); rx.arc(cx,cy,R*1.085,-0.34,0.34); rx.stroke(); rx.restore();
+      rx.fillStyle=ok; rx.font='500 11px '+css('--body'); rx.textAlign='left'; rx.textBaseline='top';
+      rx.fillText('clearance — brush never crosses the swept circle', cx+R*0.10, cy+R*1.22);
+    }
+
+    // readouts
+    var lines = [
+      ['rotor', (P.rpm).toFixed(0)+' r/min'],
+      ['tip speed', (S.omega*ROTOR_R).toFixed(2)+' m/s'],
+      ['window', '±'+P.alpha+'°'],
+      ['gap between blades', ((TAU/3 - 2*P.alpha*D2R)/Math.max(S.omega,1e-6)).toFixed(2)+' s'],
+      ['cycle needs', (S.travel + TAU_RET + TAU_M).toFixed(2)+' s']
+    ];
+    rx.textAlign='left'; rx.textBaseline='top';
+    var bx = w - 184, by = 14;
+    for(var i=0;i<lines.length;i++){
+      rx.fillStyle = muted; rx.font = '400 11px '+css('--body');
+      rx.fillText(lines[i][0], bx, by + i*27);
+      rx.fillStyle = ink; rx.font = '500 14px '+css('--mono');
+      rx.fillText(lines[i][1], bx, by + i*27 + 12);
+    }
+  }
+
+  function drawStrip(){
+    var w = dim.strip.w, h = dim.strip.h; if(!w) return;
+    var muted=css('--muted'), line=css('--line'), accent=css('--accent'), crit=css('--crit'), ok=css('--ok');
+    sx.clearRect(0,0,w,h);
+    var pad = 10, span = 10;
+    var X = function(t){ return pad + (w-2*pad) * (1 - (S.t - t)/span); };
+
+    sx.strokeStyle = line; sx.lineWidth = 1;
+    sx.beginPath(); sx.moveTo(pad, h-20); sx.lineTo(w-pad, h-20); sx.stroke();
+    sx.fillStyle = muted; sx.font='400 10px '+css('--body'); sx.textAlign='right'; sx.textBaseline='top';
+    sx.fillText('now', w-pad, h-16);
+    sx.textAlign='left'; sx.fillText('10 s ago', pad, h-16);
+
+    for(var i=0;i<S.marks.length;i++){
+      var m = S.marks[i], x = X(m.t); if(x < pad) continue;
+      sx.strokeStyle = m.kind==='hit' ? accent : m.kind==='strike' ? crit : muted;
+      sx.globalAlpha = m.kind==='pass' ? .35 : 1;
+      sx.lineWidth = m.kind==='pass' ? 1 : 2;
+      sx.beginPath(); sx.moveTo(x, 14); sx.lineTo(x, h-24); sx.stroke(); sx.globalAlpha=1;
+      if(m.kind==='hit'){ sx.fillStyle=accent; sx.beginPath(); sx.arc(x,14,3,0,TAU); sx.fill(); }
+      if(m.kind==='strike'){ sx.fillStyle=crit; sx.beginPath(); sx.arc(x,14,3.5,0,TAU); sx.fill(); }
+    }
+    sx.fillStyle = muted; sx.font='400 10.5px '+css('--body'); sx.textAlign='left'; sx.textBaseline='top';
+    sx.fillText('blade passes the station — filled dot means the brush was in place', pad, 2);
+  }
+
+  // ---------- UI ----------
+  var SEQ = ['INIT','STANDBY','ARMED','ENGAGE','CLEAN','RETRACT'];
+  el('seq').innerHTML = SEQ.map(function(s){ return '<span data-s="'+s+'">'+s+'</span>'; }).join('');
+  var seqEls = el('seq').querySelectorAll('span');
+  var bladesBox = el('blades');
+  bladesBox.innerHTML = [0,1,2].map(function(k){
+    return '<div class="bl"><span>Blade '+(k+1)+'</span><span class="bar"><i id="bar'+k+'"></i></span><b id="dv'+k+'"></b></div>';
+  }).join('');
+
+  function paint(){
+    var p = el('pill'), txt = el('pillTxt');
+    txt.textContent = S.state;
+    p.className = 'pill' + (S.state==='LOCKOUT' ? ' crit' : (S.state==='ARMED'||S.state==='STANDBY'||S.state==='INIT') ? ' idle' : '');
+    for(var i=0;i<seqEls.length;i++) seqEls[i].className = (seqEls[i].dataset.s===S.state) ? 'on' : '';
+    el('reason').textContent = S.state==='LOCKOUT' ? ('Locked out: ' + S.reason + ' — arm retracted') : S.reason;
+
+    var succ = S.attempts ? (S.inWindow/S.attempts*100) : null;
+    var se = el('mSucc');
+    se.textContent = succ===null ? '—' : succ.toFixed(1);
+    if(succ!==null) se.innerHTML = succ.toFixed(1)+'<small>%</small>';
+    se.className = 'v' + (succ===null ? '' : succ>=99 ? ' ok' : succ>=90 ? ' warn' : ' crit');
+
+    var pe = el('mPred');
+    if(S.predErr.length){
+      var s=0; for(var j=0;j<S.predErr.length;j++) s += Math.abs(S.predErr[j]);
+      var mean = s/S.predErr.length;
+      pe.innerHTML = mean.toFixed(1)+'<small>ms</small>';
+      pe.className = 'v' + (mean<50 ? ' ok' : mean<120 ? ' warn' : ' crit');
+    } else { pe.textContent='—'; pe.className='v'; }
+
+    el('mAtt').textContent = S.attempts;
+    el('mGate').textContent = S.gateRefused;
+    var mr = el('mRet');
+    mr.innerHTML = S.retractMs===null ? '—' : S.retractMs.toFixed(0)+'<small>ms</small>';
+    mr.className = 'v' + (S.retractMs===null ? '' : S.retractMs<300 ? ' ok' : ' crit');
+    var mh = el('mHit'); mh.textContent = S.strikes; mh.className = 'v' + (S.strikes ? ' crit' : ' ok');
+
+    for(var k=0;k<3;k++){
+      el('bar'+k).style.width = (S.dirt[k]*100).toFixed(0)+'%';
+      el('dv'+k).textContent = (S.dirt[k]*100).toFixed(0)+'%';
+    }
+  }
+
+  function bindRange(id, key, fmt){
+    var r = el(id), o = el(id+'O');
+    function sync(){ P[key] = parseFloat(r.value); o.textContent = fmt(P[key]); }
+    r.addEventListener('input', sync); sync();
+  }
+  bindRange('rpm','rpm',function(v){ return v.toFixed(0)+' r/min'; });
+  bindRange('alpha','alpha',function(v){ return '±'+v.toFixed(0)+'°'; });
+  bindRange('teng','teng',function(v){ return v.toFixed(0)+' ms'; });
+  bindRange('jit','jit',function(v){ return v.toFixed(0)+' ms'; });
+  bindRange('serr','serr',function(v){ return v.toFixed(1)+' %'; });
+  bindRange('wander','wander',function(v){ return v.toFixed(1)+' %'; });
+  el('gates').addEventListener('change', function(e){ P.gates = e.target.checked; });
+
+  function setStage(n){
+    S.stage = n;
+    el('st2').setAttribute('aria-pressed', n===2 ? 'true':'false');
+    el('st3').setAttribute('aria-pressed', n===3 ? 'true':'false');
+  }
+  el('st2').addEventListener('click', function(){ setStage(2); });
+  el('st3').addEventListener('click', function(){ setStage(3); });
+
+  el('runBtn').addEventListener('click', function(){
+    S.run = !S.run; this.textContent = S.run ? 'Pause' : 'Run';
+  });
+  el('resetBtn').addEventListener('click', function(){
+    S.attempts=0; S.inWindow=0; S.gateRefused=0; S.strikes=0; S.predErr=[]; S.marks=[];
+    S.dirt=[0.86,0.72,0.93]; S.retractMs=null;
+  });
+  el('themeBtn').addEventListener('click', function(){
+    var cur = document.documentElement.getAttribute('data-theme');
+    if(!cur) cur = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', cur==='dark' ? 'light' : 'dark');
+  });
+  var fbtns = document.querySelectorAll('.faults button[data-f]');
+  for(var fi=0; fi<fbtns.length; fi++){
+    fbtns[fi].addEventListener('click', function(){ lockout(this.dataset.f); });
+  }
+  el('clearFault').addEventListener('click', function(){
+    if(S.state==='LOCKOUT'){ S.reason=''; S.retractMs=S.retractMs; setState('STANDBY'); }
+  });
+
+  var last = performance.now();
+  function frame(now){
+    var dt = Math.min((now-last)/1000, 0.05); last = now;
+    if(S.run){ var n = 4; for(var i=0;i<n;i++) step(dt/n); }
+    drawRotor(); drawStrip(); paint();
+    requestAnimationFrame(frame);
+  }
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
